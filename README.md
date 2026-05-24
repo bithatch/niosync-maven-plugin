@@ -18,7 +18,7 @@ Add the plugin to your `pom.xml`:
 <plugin>
     <groupId>uk.co.bithatch</groupId>
     <artifactId>niosync-maven-plugin</artifactId>
-    <version>0.0.1-SNAPSHOT</version>
+    <version>0.9.1</version>
     <executions>
         <execution>
             <id>deploy-to-ftp</id>
@@ -37,7 +37,7 @@ Add the plugin to your `pom.xml`:
         <dependency>
             <groupId>com.github.robtimus</groupId>
             <artifactId>ftp-fs</artifactId>
-            <version>4.0</version>
+            <version>4.0.1</version>
         </dependency>
     </dependencies>
 </plugin>

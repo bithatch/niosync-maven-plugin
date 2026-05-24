@@ -9,11 +9,12 @@ import java.nio.file.FileSystems;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.spi.FileSystemProvider;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
+
+import javax.inject.Inject;
 
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.MojoFailureException;
@@ -25,7 +26,7 @@ import org.apache.maven.settings.crypto.DefaultSettingsDecryptionRequest;
 import org.apache.maven.settings.crypto.SettingsDecrypter;
 import org.apache.maven.settings.crypto.SettingsDecryptionResult;
 
-import javax.inject.Inject;
+import uk.co.bithatch.maven.flatpak.plugin.Sync.LogBackend;
 
 @Mojo(threadSafe = true, name = "sync", defaultPhase = LifecyclePhase.DEPLOY, requiresProject = false)
 public class SyncFlatpakMojo extends AbstractSyncMojo {
@@ -78,7 +79,19 @@ public class SyncFlatpakMojo extends AbstractSyncMojo {
 			return;
 		}
 		
-		Sync sync = new Sync();
+		Sync sync = new Sync(new LogBackend() {
+			
+			@Override
+			public void log(String level, String message, Throwable e) {
+				if(level.equals("INFO")) {
+					getLog().info(message, e);
+				} else if(level.equals("WARN")) {
+					getLog().warn(message, e);
+				} else if(level.equals("ERROR")) {
+					getLog().error(message, e);
+				}
+			}
+		});
 		sync.recursive(recursive);
 		sync.preserveAttributes(preserveAttributes);
 		sync.deleteRemoved(deleteRemoved);
@@ -86,9 +99,9 @@ public class SyncFlatpakMojo extends AbstractSyncMojo {
 		
 		if(sources != null && !sources.isEmpty()) {
 			for (int i = 0; i < sources.size(); i++)
-				sync.addSource(toPath(sources.get(i)).toAbsolutePath());
+				sync.addSource(toPath(sources.get(i))/* .toAbsolutePath() */);
 		} else if (source != null) {
-			sync.addSource(toPath(source).toAbsolutePath());
+			sync.addSource(toPath(source)/* .toAbsolutePath() */);
 		} else {
 			getLog().warn("No source specified for sync");
 			return;

@@ -13,13 +13,26 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 public class Sync {
-	final static Logger LOG = Logger.getLogger(Sync.class.getName());
+	
+	public interface LogBackend {
+		default void info(String message) {
+			log("INFO", message, null);
+		}
+		
+		default void warning(String message) {
+			log("WARNING", message, null);
+		}
+		
+		default void warning(String message, Throwable e) {
+			log("WARNING", message, e);
+		}
+		
+		void log(String level, String message, Throwable e);
+	}
 
 	public enum Result {
 		SKIP, UPDATE, ABORT
@@ -34,63 +47,63 @@ public class Sync {
 	}
 
 	public interface Checker {
-		Result check(Path incoming, Path existing) throws IOException;
+		Result check(LogBackend log, Path incoming, Path existing) throws IOException;
 
-		void tag(Result result, Path file, Path existing) throws IOException;
+		void tag(LogBackend log, Result result, Path file, Path existing) throws IOException;
 	}
 	
 	public static class AlwaysCopyChecker implements Checker {
 		@Override
-		public Result check(Path incoming, Path existing) throws IOException {
+		public Result check(LogBackend log, Path incoming, Path existing) throws IOException {
 			return Result.UPDATE;
 		}
 
 		@Override
-		public void tag(Result result, Path file, Path existing) throws IOException {
+		public void tag(LogBackend log, Result result, Path file, Path existing) throws IOException {
 		}
 		
 	}
 
 	public static class FileSizeChecker implements Checker {
 		@Override
-		public Result check(Path incoming, Path existing) throws IOException {
+		public Result check(LogBackend log, Path incoming, Path existing) throws IOException {
 			if (!Files.exists(existing)) {
-				LOG.info(String.format("%s doesn't exist, so updating from incoming %s", existing, incoming));
+				log.info(String.format("%s doesn't exist, so updating from incoming %s", existing, incoming));
 				return Result.UPDATE;
 			}
 			if (!Files.exists(incoming)) {
-				LOG.warning(String.format("%s doesn't exist at all, so skipping %s", incoming, existing));
+				log.warning(String.format("%s doesn't exist at all, so skipping %s", incoming, existing));
 				return Result.SKIP;
 			}
 			long sizeIncoming = Files.size(incoming);
 			long sizeExisting = Files.size(existing);
 			if (sizeIncoming != sizeExisting) {
-				LOG.info(String.format("Size differs: incoming %s (%d) vs existing %s (%d), updating",
+				log.info(String.format("Size differs: incoming %s (%d) vs existing %s (%d), updating",
 						incoming, sizeIncoming, existing, sizeExisting));
 				return Result.UPDATE;
 			}
-			LOG.info(String.format("Size identical for %s and %s (%d bytes), skipping",
+			log.info(String.format("Size identical for %s and %s (%d bytes), skipping",
 					incoming, existing, sizeIncoming));
 			return Result.SKIP;
 		}
 
 		@Override
-		public void tag(Result result, Path file, Path existing) throws IOException {
+		public void tag(LogBackend log, Result result, Path file, Path existing) throws IOException {
 			// Nothing to tag for size-based checking
 		}
 	}
 
 	public static class LastModifiedChecker implements Checker {
 		@Override
-		public Result check(Path incoming, Path existing) throws IOException {
+		public Result check(LogBackend log, Path incoming, Path existing) throws IOException {
 			if (!Files.exists(existing)) {
-				LOG.info(String.format("%s doesn't exist, so updating from incoming %s", existing, incoming));
+				log.info(String.format("%s doesn't exist, so updating from incoming %s", existing, incoming));
 				return Result.UPDATE;
 			}
 			else {
 				boolean incomingExists = Files.exists(incoming);
 				if(!incomingExists) {
-					LOG.warning(String.format("%s doesn't exist at all, so skipping %s", incoming, existing));
+					log.warning(String.format("%s doesn't exist at all, so skipping %s", incoming, existing));
 					return Result.SKIP;
 				}
 				long m1 = 0;
@@ -98,24 +111,24 @@ public class Sync {
 					m1 = incomingExists ? Files.getLastModifiedTime(incoming).toMillis() : 0;
 				}
 				catch(Exception e) {
-					LOG.log(Level.WARNING, "Exception checking local file. Assuming doesn't exist.", e);
+					log.warning("Exception checking local file. Assuming doesn't exist.", e);
 				}
 				long m2 = Files.getLastModifiedTime(existing).toMillis();
 				if(m1 > m2) {
-					LOG.info(String.format("The incoming %s is newer than the existing %s, updating", incoming, existing));
+					log.info(String.format("The incoming %s is newer than the existing %s, updating", incoming, existing));
 					return Result.UPDATE;
 				}
 				else {
-					LOG.info(String.format("The existing %s is newer or identical to %s, skipping", existing, incoming));
+					log.info(String.format("The existing %s is newer or identical to %s, skipping", existing, incoming));
 					return Result.SKIP;
 				}
 			}
 		}
 
 		@Override
-		public void tag(Result result, Path incoming, Path existing) throws IOException {
+		public void tag(LogBackend log, Result result, Path incoming, Path existing) throws IOException {
 			long tm = incoming == null || !Files.exists(incoming) ? System.currentTimeMillis() : Files.getLastModifiedTime(incoming).toMillis();
-			LOG.info(String.format("Setting last modified of %s to %s from %s", existing, tm, incoming));
+			log.info(String.format("Setting last modified of %s to %s from %s", existing, tm, incoming));
 			Files.setLastModifiedTime(existing, FileTime.fromMillis(tm));
 		}
 	}
@@ -127,11 +140,15 @@ public class Sync {
 	private boolean deleteRemoved = true;
 	private Checker checker = new LastModifiedChecker();
 	private Completor completor;
+	private final LogBackend log;
 
-	public Sync() {
+	public Sync(LogBackend log) {
+		this.log = log;
 	}
 
-	public Sync(Path destination, Path... sources) {
+	public Sync(LogBackend log, Path destination, Path... sources) {
+		this.log = log;
+		
 		sources(sources);
 		destination(destination);
 	}
@@ -206,7 +223,7 @@ public class Sync {
 	}
 
 	public void sync() throws IOException {
-		System.out.println(String.format("Syncing %s to %s", sources, destination));
+		log.info(String.format("Syncing %s to %s", sources, destination.toUri()));
 		/*
 		 * If the destination doesn't exist, then only allow the copy if the
 		 * parent of the destination exists and we are copying a single file
@@ -216,7 +233,7 @@ public class Sync {
 					|| !Files.isDirectory(destination.getParent()) || sources.size() > 1)
 				throw new FileNotFoundException("Destination doesn't exist: " + destination);
 			 else
-				 LOG.info(String.format("Destination %s doesn't exist but parent directory does, so allowing sync", destination));
+				 log.info(String.format("Destination %s doesn't exist but parent directory does, so allowing sync", destination));
 		}
 		for (Path f : sources) {
 			sync(f, destination, 0);
@@ -227,20 +244,20 @@ public class Sync {
 
 	protected void sync(Path from, Path to, int depth) throws IOException {
 		
-		System.out.println(String.format("Syncing %s to %s", from, to));
+		log.info(String.format("Syncing %s to %s", from, to));
 		
 		if (Files.isDirectory(from)) {
 			
-			System.out.println(String.format("%s is a directory", from));
+			log.info(String.format("%s is a directory", from));
 			
 			if (depth > 0 && !recursive) {
-				System.out.println(String.format("Not recursing into %s as recursive is false", from));
+				log.info(String.format("Not recursing into %s as recursive is false", from));
 				return;
 			}
 			if (Files.isDirectory(to)
 					|| (to.getParent() != null && Files.exists(to.getParent()) && Files.isDirectory(to.getParent()))) {
 				
-				System.out.println(String.format("%s is a directory, syncing contents", from));
+				log.info(String.format("%s is a directory, syncing contents", from));
 				
 				List<Path> exist = new LinkedList<>();
 				if(deleteRemoved && Files.exists(to)) {
@@ -259,7 +276,7 @@ public class Sync {
 				}
 				
 				for(Path c : exist) {
-					LOG.info(String.format("Removing %s as it was removed from the source directory %s", c, to));
+					log.info(String.format("Removing %s as it was removed from the source directory %s", c, to));
 					deleteAll(c);
 				}
 			} else if (isFile(to)) {
@@ -305,31 +322,40 @@ public class Sync {
 	protected void syncFile(Path from, Path to) throws IOException {
 		Result result = Result.UPDATE;
 		if (checker != null) {
-			result = checker.check(from, to);
+			result = checker.check(log, from, to);
 			if (result == Result.ABORT)
 				throw new IOException("Synchronize aborted.");
 		}
 		if (result == Result.SKIP)
-			LOG.info(String.format("Skipping %s to %s", from, to));
+			log.info(String.format("Skipping %s to %s", from, to));
 		else {
-			LOG.info(String.format("Copying %s to %s", from, to));
+			log.info(String.format("Copying %s to %s", from, to));
 			if(preserveAttributes)
 				Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
 			else
 				Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING);
 			if (checker != null)
-				checker.tag(result, from, to);
+				checker.tag(log, result, from, to);
 			if(completor != null) {
 				completor.complete(from, to);
 			}
-			LOG.info(String.format("Copied %s to %s", from, to));
+			log.info(String.format("Copied %s to %s", from, to));
 		}
 	}
 
 	public static void main(String[] args) throws Exception {
 		if (args.length < 2)
 			throw new IllegalArgumentException("Expects at least a source URI and a target URI.");
-		Sync sync = new Sync();
+		Sync sync = new Sync(new LogBackend() {
+			@Override
+			public void log(String level, String message, Throwable e) {
+				System.out.println(level + ": " + message);
+				if (e != null) {
+					System.out.println(level + ": " + e.getMessage());
+					e.printStackTrace(System.out);
+				}
+			}
+		});
 		int i;
 		for (i = 0; i < args.length - 1; i++)
 			sync.addSource(Paths.get(args[i]));
