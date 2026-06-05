@@ -1,8 +1,10 @@
 package uk.co.bithatch.maven.flatpak.plugin;
 
 import java.io.IOException;
+import java.io.UnsupportedEncodingException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLEncoder;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystemAlreadyExistsException;
 import java.nio.file.FileSystems;
@@ -13,6 +15,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.inject.Inject;
 
@@ -71,6 +75,33 @@ public class SyncFlatpakMojo extends AbstractSyncMojo {
 	 */
 	@Parameter
 	private String checker;
+
+	/**
+	 * Additional environment properties to pass to the NIO FileSystem provider.
+	 * Values are auto-detected as boolean, integer, long, double, or string.
+	 * To force a specific type, use the syntax <code>(type)value</code>:
+	 * <ul>
+	 *   <li><code>(int)42</code> - Integer</li>
+	 *   <li><code>(long)123456789</code> - Long</li>
+	 *   <li><code>(double)3.14</code> - Double</li>
+	 *   <li><code>(float)3.14</code> - Float</li>
+	 *   <li><code>(boolean)true</code> - Boolean</li>
+	 *   <li><code>(char[])secret</code> - char array (useful for passwords)</li>
+	 *   <li><code>(string)hello</code> - Force string (prevents auto-detection)</li>
+	 *   <li><code>(enum)com.example.MyEnum.VALUE</code> - Enum constant (fully qualified class name + constant)</li>
+	 * </ul>
+	 * Example configuration:
+	 * <pre>{@code
+	 * <environment>
+	 *   <client.connection.count>(int)5</client.connection.count>
+	 *   <client.security.implicit>(boolean)true</client.security.implicit>
+	 *   <passphrase>(char[])s3cret</passphrase>
+	 *   <label>my-connection</label>
+	 * </environment>
+	 * }</pre>
+	 */
+	@Parameter
+	private Map<String, String> environment;
 
 	@Override
 	public void execute() throws MojoExecutionException, MojoFailureException {
@@ -131,6 +162,11 @@ public class SyncFlatpakMojo extends AbstractSyncMojo {
 			case "last_modified":
 					getLog().info("Using last modified time checker");
 					return new Sync.LastModifiedChecker();
+			case "invertedlastmodified":
+			case "inverted-last-modified":
+			case "inverted_last_modified":
+					getLog().info("Using inverted last modified time checker");
+					return new Sync.InvertedLastModifiedChecker();
 				default:
 					getLog().warn("Unknown checker '" + checker + "', falling back to auto-detect");
 			}
@@ -282,9 +318,15 @@ public class SyncFlatpakMojo extends AbstractSyncMojo {
 		}
 		
 		// Rebuild the URI with the credentials from settings.xml
-		String userInfo = username;
-		if (password != null && !password.isEmpty()) {
-			userInfo += ":" + password;
+		String userInfo;
+		try {
+			userInfo = URLEncoder.encode(username, "UTF-8");
+			if (password != null && !password.isEmpty()) {
+				userInfo += ":" + URLEncoder.encode(password, "UTF-8");
+			}
+		}	
+		catch(UnsupportedEncodingException uee) {
+			throw new MojoExecutionException("Failed to encodee URI with credentials", uee);
 		}
 		
 		try {
@@ -340,7 +382,123 @@ public class SyncFlatpakMojo extends AbstractSyncMojo {
 				env.put("username", userInfo);
 			}
 		}
+		// Merge user-provided environment properties (may override credentials above)
+		if (environment != null) {
+			for (Map.Entry<String, String> entry : environment.entrySet()) {
+				Object value = coerceValue(entry.getValue());
+				env.put(entry.getKey(), value);
+				getLog().debug("Environment: " + entry.getKey() + " = " + (value instanceof char[] ? "***" : value)
+						+ " (" + value.getClass().getSimpleName() + ")");
+			}
+		}
 		return env;
+	}
+
+	private static final Pattern TYPE_HINT_PATTERN = Pattern.compile("^\\(([a-zA-Z\\[\\]]+)\\)(.*)$", Pattern.DOTALL);
+
+	/**
+	 * Coerce a string value to an appropriate Java type for the NIO FileSystem
+	 * environment map. Supports explicit type hints via <code>(type)value</code>
+	 * syntax, and auto-detects common types when no hint is given.
+	 */
+	private Object coerceValue(String raw) {
+		if (raw == null) {
+			return null;
+		}
+
+		// Check for explicit type hint: (type)value
+		Matcher m = TYPE_HINT_PATTERN.matcher(raw);
+		if (m.matches()) {
+			String type = m.group(1).toLowerCase();
+			String val = m.group(2);
+			switch (type) {
+				case "int":
+				case "integer":
+					return Integer.parseInt(val);
+				case "long":
+					return Long.parseLong(val);
+				case "double":
+					return Double.parseDouble(val);
+				case "float":
+					return Float.parseFloat(val);
+				case "boolean":
+				case "bool":
+					return Boolean.parseBoolean(val);
+				case "char[]":
+				case "chars":
+					return val.toCharArray();
+				case "short":
+					return Short.parseShort(val);
+				case "byte":
+					return Byte.parseByte(val);
+				case "string":
+				case "str":
+					return val;
+				case "enum":
+					return resolveEnum(val);
+				default:
+					getLog().warn("Unknown type hint '" + type + "', treating value as string");
+					return raw;
+			}
+		}
+
+		// Auto-detect: boolean
+		if ("true".equalsIgnoreCase(raw) || "false".equalsIgnoreCase(raw)) {
+			return Boolean.parseBoolean(raw);
+		}
+
+		// Auto-detect: integer (no decimal point, fits in int range)
+		try {
+			return Integer.parseInt(raw);
+		} catch (NumberFormatException ignored) {
+		}
+
+		// Auto-detect: long
+		try {
+			return Long.parseLong(raw);
+		} catch (NumberFormatException ignored) {
+		}
+
+		// Auto-detect: double (has decimal point or scientific notation)
+		if (raw.contains(".") || raw.contains("e") || raw.contains("E")) {
+			try {
+				return Double.parseDouble(raw);
+			} catch (NumberFormatException ignored) {
+			}
+		}
+
+		// Default: string
+		return raw;
+	}
+
+	/**
+	 * Resolve a fully qualified enum constant, e.g.
+	 * {@code com.example.MyEnum.MY_VALUE}. The last dot-separated segment is
+	 * treated as the constant name and everything before it as the enum class.
+	 */
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	private Object resolveEnum(String qualifiedName) {
+		int lastDot = qualifiedName.lastIndexOf('.');
+		if (lastDot <= 0) {
+			getLog().warn("Invalid enum value '" + qualifiedName + "' — expected fully qualified name like com.example.MyEnum.VALUE");
+			return qualifiedName;
+		}
+		String className = qualifiedName.substring(0, lastDot);
+		String constantName = qualifiedName.substring(lastDot + 1);
+		try {
+			Class<?> clazz = getClass().getClassLoader().loadClass(className);
+			if (!clazz.isEnum()) {
+				getLog().warn("Class '" + className + "' is not an enum type");
+				return qualifiedName;
+			}
+			return Enum.valueOf((Class<Enum>) clazz, constantName);
+		} catch (ClassNotFoundException e) {
+			getLog().warn("Enum class '" + className + "' not found on plugin classpath");
+			return qualifiedName;
+		} catch (IllegalArgumentException e) {
+			getLog().warn("No enum constant '" + constantName + "' in " + className);
+			return qualifiedName;
+		}
 	}
 
 	private static final String[][] KNOWN_PROVIDERS = {

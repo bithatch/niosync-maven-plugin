@@ -3,7 +3,7 @@
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>uk.co.bithatch</groupId>
 	<artifactId>niosync-maven-plugin</artifactId>
-	<version>0.9.1</version>
+	<version>0.9.2</version>
 	<packaging>maven-plugin</packaging>
 	<name>NioSync Plugin</name>
 	<properties>

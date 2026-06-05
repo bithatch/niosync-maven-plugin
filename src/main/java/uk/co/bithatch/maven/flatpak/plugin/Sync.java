@@ -133,6 +133,46 @@ public class Sync {
 		}
 	}
 
+	public static class InvertedLastModifiedChecker implements Checker {
+		@Override
+		public Result check(LogBackend log, Path incoming, Path existing) throws IOException {
+			if (!Files.exists(existing)) {
+				log.info(String.format("%s doesn't exist, so updating from incoming %s", existing, incoming));
+				return Result.UPDATE;
+			}
+			else {
+				boolean incomingExists = Files.exists(incoming);
+				if(!incomingExists) {
+					log.warning(String.format("%s doesn't exist at all, so skipping %s", incoming, existing));
+					return Result.SKIP;
+				}
+				long m1 = 0;
+				try {
+					m1 = incomingExists ? Files.getLastModifiedTime(incoming).toMillis() : 0;
+				}
+				catch(Exception e) {
+					log.warning("Exception checking local file. Assuming doesn't exist.", e);
+				}
+				long m2 = Files.getLastModifiedTime(existing).toMillis();
+				if(m1 < m2) {
+					log.info(String.format("The incoming %s is older  than the existing %s, updating", incoming, existing));
+					return Result.UPDATE;
+				}
+				else {
+					log.info(String.format("The existing %s is older or identical to %s, skipping", existing, incoming));
+					return Result.SKIP;
+				}
+			}
+		}
+
+		@Override
+		public void tag(LogBackend log, Result result, Path incoming, Path existing) throws IOException {
+			long tm = existing == null || !Files.exists(existing) ? System.currentTimeMillis() : Files.getLastModifiedTime(existing).toMillis();
+			log.info(String.format("Setting last modified of %s to %s from %s", incoming, tm, existing));
+			Files.setLastModifiedTime(incoming, FileTime.fromMillis(tm));
+		}
+	}
+
 	private List<Path> sources = new ArrayList<>();
 	private Path destination;
 	private boolean recursive = true;
@@ -223,7 +263,7 @@ public class Sync {
 	}
 
 	public void sync() throws IOException {
-		log.info(String.format("Syncing %s to %s", sources, destination.toUri()));
+		log.info(String.format("Syncing %s to %s", sources, Util.safeUri(destination.toUri())));
 		/*
 		 * If the destination doesn't exist, then only allow the copy if the
 		 * parent of the destination exists and we are copying a single file

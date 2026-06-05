@@ -18,7 +18,7 @@ Add the plugin to your `pom.xml`:
 <plugin>
     <groupId>uk.co.bithatch</groupId>
     <artifactId>niosync-maven-plugin</artifactId>
-    <version>0.9.1</version>
+    <version>0.9.2</version>
     <executions>
         <execution>
             <id>deploy-to-ftp</id>
@@ -61,6 +61,7 @@ Synchronises one or more source paths to a destination path.
 | `preserveAttributes` | `boolean` | `true` | Whether to preserve file attributes (timestamps, etc.) |
 | `deleteRemoved` | `boolean` | `true` | Whether to delete files from the destination that no longer exist in the source |
 | `checker` | `String` | auto | Strategy for deciding if a file needs updating: `lastModified`, `size`, or `always` |
+| `environment` | `Map<String, String>` | — | Additional environment properties passed to the NIO FileSystem provider (see [Environment Properties](#environment-properties)) |
 | `skip` | `boolean` | `false` | Skip execution entirely |
 
 > **Note:** Set `preserveAttributes` to `false` when syncing to remote filesystems (FTP, SFTP, etc.) that may not support copying file attributes.
@@ -78,6 +79,66 @@ The `checker` parameter controls how the plugin decides whether a file needs to 
 If `checker` is not specified, the plugin auto-selects based on the target scheme:
 - **FTP, FTPS, SFTP, SMB** → `size` (these protocols typically don't support setting modification times)
 - **Everything else** → `lastModified`
+
+### Environment Properties
+
+The `environment` parameter lets you pass arbitrary key-value pairs to the NIO FileSystem provider. Since FileSystem providers accept `Map<String, Object>`, values are automatically coerced from strings to appropriate Java types.
+
+#### Auto-Detection
+
+When no type hint is given, values are auto-detected:
+
+- `true` / `false` → `Boolean`
+- Whole numbers → `Integer` (or `Long` if too large)
+- Decimal / scientific notation → `Double`
+- Everything else → `String`
+
+#### Explicit Type Hints
+
+To force a specific type, prefix the value with `(type)`:
+
+| Hint | Java Type | Example |
+|------|-----------|---------|
+| `(int)` or `(integer)` | `Integer` | `(int)5` |
+| `(long)` | `Long` | `(long)123456789` |
+| `(double)` | `Double` | `(double)3.14` |
+| `(float)` | `Float` | `(float)3.14` |
+| `(boolean)` or `(bool)` | `Boolean` | `(boolean)true` |
+| `(char[])` or `(chars)` | `char[]` | `(char[])s3cret` |
+| `(short)` | `Short` | `(short)80` |
+| `(byte)` | `Byte` | `(byte)1` |
+| `(string)` or `(str)` | `String` | `(string)42` (prevents auto-detection as Integer) |
+| `(enum)` | Enum constant | `(enum)com.github.robtimus.filesystems.ftp.FileType.ascii` |
+
+#### Enum Values
+
+Use `(enum)` with the fully qualified class name followed by the constant name:
+
+```xml
+<environment>
+    <client.defaultDir.fileType>(enum)com.github.robtimus.filesystems.ftp.FileType.ascii</client.defaultDir.fileType>
+</environment>
+```
+
+The enum class must be available on the plugin's classpath (i.e. from a plugin `<dependency>`).
+
+#### Example
+
+```xml
+<configuration>
+    <source>target/site</source>
+    <target>ftp://ftp.example.com/public_html</target>
+    <serverId>ftp.example.com</serverId>
+    <environment>
+        <client.connectionCount>(int)5</client.connectionCount>
+        <client.security.implicit>(boolean)true</client.security.implicit>
+        <client.defaultDir.fileType>(enum)com.github.robtimus.filesystems.ftp.FileType.ascii</client.defaultDir.fileType>
+        <label>my-deployment</label>
+    </environment>
+</configuration>
+```
+
+> **Note:** Environment entries can also override the auto-detected `username` and `password` keys if needed.
 
 ### Source and Target
 
